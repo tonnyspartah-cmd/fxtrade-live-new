@@ -11,7 +11,7 @@ const $ = id => {
 
 const state = {
   ws:null, publicSocket:null, reconnect:null, noTickTimer:null, publicFeedIndex:0, lastTickAt:0, symbol:'1HZ100V',
-  prices:[], digits:Array(10).fill(0), stake:1, stopLoss:999,
+  prices:[], digits:Array(10).fill(0), digitWindow:[], pipSize:null, digitSampleSize:1000, stake:1, stopLoss:999,
   targetProfit:3, sessionNet:0, tradingLocked:false,
   contract:'OVERUNDER', accountType:'demo', balance:10000,
   currency:'USD', authenticated:false, accountId:null, ticks:1,
@@ -49,7 +49,9 @@ const fallback=[
 
 function toast(t){const e=$('toast');if(!e)return;e.textContent=t;e.classList.add('show');setTimeout(()=>e.classList.remove('show'),2200)}
 function fmt(n){return Number(n).toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2})}
-function lastDigit(n){const s=String(n);const m=s.replace(/\D/g,'');return m?Number(m.at(-1)):null}
+function lastDigit(n,pipSize=state.pipSize){const value=Number(n);if(!Number.isFinite(value))return null;const decimals=Number.isInteger(Number(pipSize))&&Number(pipSize)>=0&&Number(pipSize)<=10?Number(pipSize):((String(n).split('.')[1]||'').length);const fixed=value.toFixed(decimals);const m=fixed.replace(/\D/g,'');return m?Number(m.at(-1)):null}
+function rebuildDigitCounts(prices){state.digitWindow=[];state.digits=Array(10).fill(0);for(const value of prices){const digit=lastDigit(value);if(digit!==null){state.digitWindow.push(digit);state.digits[digit]++}}if(state.digitWindow.length>state.digitSampleSize){const removed=state.digitWindow.splice(0,state.digitWindow.length-state.digitSampleSize);for(const d of removed)state.digits[d]--}}
+function addDigitSample(quote){const d=lastDigit(quote);if(d===null)return;state.digitWindow.push(d);state.digits[d]++;if(state.digitWindow.length>state.digitSampleSize){const old=state.digitWindow.shift();state.digits[old]--}}
 function setConnection(text,ok=false){ui.connection.innerHTML='<i></i>'+text;ui.connection.style.color=ok?'#2ce795':'#ffc857'}
 function readRisk(){state.stopLoss=Math.max(0,Number($('stopLoss').value)||0);state.targetProfit=Math.max(0,Number($('targetProfit').value)||0);const tickEl=$('ticks');if(tickEl&&String(tickEl.value).trim()!==''){state.ticks=Math.max(1,Math.min(100,Math.floor(Number(tickEl.value)||1)));tickEl.value=state.ticks;}state.multiplier=Math.max(1,Number($('multiplier').value)||1)}
 function updateStopButton(){
@@ -114,7 +116,7 @@ function drawChart(){
 }
 
 function updateDigits(){
-  const total=state.digits.reduce((a,b)=>a+b,0);if(!total)return;
+  const total=state.digitWindow.length;if(!total){if(ui.digitGrid)ui.digitGrid.innerHTML=Array.from({length:10},(_,i)=>`<div class="digit"><b>${i}</b><small>—</small></div>`).join('');if(ui.digitBig)ui.digitBig.textContent='—';if(ui.strongestDigit)ui.strongestDigit.textContent='—';if(ui.strongestPct)ui.strongestPct.textContent='—';return;}
   const probs=state.digits.map(n=>n/total*100),hi=probs.indexOf(Math.max(...probs));
   const current=state.prices.length?lastDigit(state.prices.at(-1)):null;
   ui.digitGrid.innerHTML=probs.map((v,i)=>`<div class="digit ${i===hi?'high':''}"><b>${i}</b><small>${v.toFixed(1)}%</small></div>`).join('');
@@ -261,9 +263,10 @@ function analyze(){
 
 function onTick(t){
   const q=Number(t.quote);if(!Number.isFinite(q))return;
-  state.prices.push(q);if(state.prices.length>120)state.prices.shift();
+  if(Number.isInteger(Number(t.pip_size))&&Number(t.pip_size)>=0&&Number(t.pip_size)<=10)state.pipSize=Number(t.pip_size);
+  state.prices.push(q);if(state.prices.length>state.digitSampleSize)state.prices.shift();
   const d=lastDigit(q);if(d!==null){
-    state.digits[d]++;
+    addDigitSample(q);
     if(ui.autoMode?.checked){
       if(d>=0&&d<=3){state.lowDigitStreak++;}
       else {state.lowDigitStreak=0;state.autoPairUsed=false;}
@@ -278,7 +281,7 @@ function onTick(t){
 function subscribePublic(ws){
   ws.send(JSON.stringify({active_symbols:'brief',product_type:'basic',req_id:1}));
   ws.send(JSON.stringify({ticks:state.symbol,subscribe:1,req_id:2}));
-  ws.send(JSON.stringify({ticks_history:state.symbol,count:120,end:'latest',style:'ticks',req_id:3}));
+  ws.send(JSON.stringify({ticks_history:state.symbol,count:1000,end:'latest',style:'ticks',req_id:3}));
 }
 function connectPublic(){
   try{state.publicSocket?.close()}catch{}
@@ -316,10 +319,9 @@ function connectPublic(){
     if(msgType==='history'&&history?.prices){
       const normalized={...d,msg_type:'history',history};
       if(handleScanHistory(normalized))return;
-      state.prices=history.prices.map(Number).filter(Number.isFinite).slice(-120);
+      state.prices=history.prices.map(Number).filter(Number.isFinite).slice(-state.digitSampleSize);
       if(ui.tickCount)ui.tickCount.textContent=state.prices.length;
-      state.digits=Array(10).fill(0);
-      state.prices.forEach(v=>{const z=lastDigit(v);if(z!==null)state.digits[z]++});
+      rebuildDigitCounts(state.prices);
       analyze(); startDeepScan();
     }
     if(msgType==='active_symbols'&&Array.isArray(active))populateMarkets(active);
@@ -374,7 +376,7 @@ async function connectSelectedAccount(){
     const d=await r.json();if(!r.ok||!d.data?.url)throw new Error(d?.errors?.[0]?.message||d?.error||'Could not create Deriv session');
     const ws=new WebSocket(d.data.url);state.ws=ws;
     ws.onopen=()=>{state.authenticated=true;ui.connect.textContent='Deriv Connected';ui.connect.classList.add('connected');ui.accountLabel.textContent=state.accountType==='real'?'Real Account':'Demo Account';setConnection('DERIV '+state.accountType.toUpperCase(),true);ws.send(JSON.stringify({balance:1,subscribe:1,req_id:500}));ws.send(JSON.stringify({ticks:state.symbol,subscribe:1,req_id:501}))};
-    ws.onmessage=e=>{try{const d=JSON.parse(e.data);if(d.error){if(d.req_id===state.proposalReqId||d.req_id===state.buyReqId)state.waitingForProposal=null;toast(d.error.message||'Deriv request failed.');return}if(d.msg_type==='balance'&&d.balance){state.balance=Number(d.balance.balance);ui.balance.textContent='$'+state.balance.toFixed(2)}if(d.msg_type==='tick'&&d.tick)onTick(d.tick);if(d.msg_type==='proposal'&&d.req_id===state.proposalReqId)handleProposal(d);if(d.msg_type==='buy'&&d.req_id===state.buyReqId)handleBuy(d);if(d.msg_type==='proposal_open_contract'&&d.req_id===state.contractReqId)handleContractUpdate(d)}catch{}};
+    ws.onmessage=e=>{try{const d=JSON.parse(e.data);if(d.error){if(d.req_id===state.proposalReqId||d.req_id===state.buyReqId)state.waitingForProposal=null;toast(d.error.message||'Deriv request failed.');return}if(d.msg_type==='balance'&&d.balance){state.balance=Number(d.balance.balance);ui.balance.textContent='$'+state.balance.toFixed(2)}if(d.msg_type==='proposal'&&d.req_id===state.proposalReqId)handleProposal(d);if(d.msg_type==='buy'&&d.req_id===state.buyReqId)handleBuy(d);if(d.msg_type==='proposal_open_contract'&&d.req_id===state.contractReqId)handleContractUpdate(d)}catch{}};
     ws.onerror=()=>setConnection('DERIV ERROR');ws.onclose=()=>{state.authenticated=false;ui.connect.textContent='Connect Deriv';ui.connect.classList.remove('connected');setConnection('DISCONNECTED')};
   }catch(e){toast(e.message||'Deriv connection failed.')}
 }
@@ -489,7 +491,7 @@ ui.autoModeBtn?.addEventListener('click',()=>setTradingMode('auto'));
 $('connectDeriv').onclick=()=>auth.token?loadAccounts():startOAuth();
 $('accountType').onchange=async e=>{state.accountType=e.target.value;sessionStorage.setItem('deriv_account_type',state.accountType);if(auth.token)await connectSelectedAccount();else{$('accountType').value='demo';state.accountType='demo';toast('Connect Deriv first.')}};
 $('autoMode').onchange=e=>{if(state.tradeMode!=='auto'){e.target.checked=false;return}state.lowDigitStreak=0;state.autoPairUsed=false;if(e.target.checked){toast('3-Digit Auto Over armed.')}else{state.autoRunning=false;state.autoSide=null;clearTimeout(state.autoTimer);toast('3-Digit Auto Over off.')}syncTradingMode();};
-$('market').onchange=e=>{state.symbol=e.target.value;state.prices=[];state.digits=Array(10).fill(0);if(ui.tickCount)ui.tickCount.textContent='0';connectPublic()};
+$('market').onchange=e=>{state.symbol=e.target.value;state.prices=[];state.digitWindow=[];state.digits=Array(10).fill(0);state.pipSize=null;if(ui.tickCount)ui.tickCount.textContent='0';updateDigits();connectPublic()};
 $('stopLoss').oninput=riskUpdate;$('targetProfit').oninput=riskUpdate;$('ticks').oninput=readRisk;$('ticks').onblur=()=>{if(!$('ticks').value)$('ticks').value=state.ticks;readRisk()};$('multiplier').onchange=readRisk;
 window.addEventListener('resize',drawChart);
 
