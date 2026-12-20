@@ -21,7 +21,7 @@ const state = {
 
 const DERIV_CLIENT_ID='34m6kBZ1JQGXBHSscpXXQ';
 const DERIV_API='https://api.derivws.com';
-const PUBLIC_FEEDS=['wss://api.derivws.com/trading/v1/options/ws/public','wss://ws.binaryws.com/websockets/v3'];
+const PUBLIC_FEEDS=['wss://api.derivws.com/trading/v1/options/ws/public',`wss://ws.derivws.com/websockets/v3?app_id=${encodeURIComponent(DERIV_CLIENT_ID)}`];
 const REDIRECT_URI=window.location.origin+'/';
 const auth={token:sessionStorage.getItem('deriv_access_token')||null};
 
@@ -279,7 +279,7 @@ function onTick(t){
 }
 
 function subscribePublic(ws){
-  ws.send(JSON.stringify({active_symbols:'brief',product_type:'basic',req_id:1}));
+  ws.send(JSON.stringify({active_symbols:'brief',req_id:1}));
   ws.send(JSON.stringify({ticks:state.symbol,subscribe:1,req_id:2}));
   ws.send(JSON.stringify({ticks_history:state.symbol,count:1000,end:'latest',style:'ticks',req_id:3}));
 }
@@ -288,7 +288,7 @@ function connectPublic(){
   clearTimeout(state.reconnect);
   const feed=PUBLIC_FEEDS[state.publicFeedIndex]||PUBLIC_FEEDS[0];
   setConnection('CONNECTING…');
-  const ws=new WebSocket(feed);state.publicSocket=ws;let opened=false;
+  state.lastTickAt=0;const ws=new WebSocket(feed);state.publicSocket=ws;let opened=false;
   ws.onopen=()=>{opened=true;setConnection('CONNECTED — waiting for ticks',true);subscribePublic(ws); clearTimeout(state.noTickTimer); state.noTickTimer=setTimeout(()=>{if(state.publicSocket===ws && !state.lastTickAt){ if(state.publicFeedIndex<PUBLIC_FEEDS.length-1){state.publicFeedIndex++;try{ws.close()}catch{};setConnection('Switching market feed…');setTimeout(connectPublic,150)}else setConnection('CONNECTED — no tick stream',false);}},4500)};
   ws.onmessage=e=>{try{
     const d=JSON.parse(e.data);
